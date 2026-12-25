@@ -24,6 +24,7 @@ export class HibiraChatTransport {
    * @param {RequestCredentials} [options.credentials]
    * @param {typeof fetch} [options.fetch]
    * @param {number} [options.historySeconds=600] how far back reconnectToStream looks
+   * @param {number} [options.finishedSeconds=15] reconnectToStream also replays a run that ended this recently (0: never)
    * @param {number} [options.timeout=10000] ms to wait for the subscription and history
    */
   constructor(options = {}) {
@@ -37,6 +38,7 @@ export class HibiraChatTransport {
     this.credentials = options.credentials;
     this.fetch = options.fetch;
     this.historySeconds = options.historySeconds ?? 600;
+    this.finishedSeconds = options.finishedSeconds ?? 15;
     this.timeout = options.timeout ?? 10000;
     this.resumeStreamIsReplay = true;
     this.uses = new Map(); // channel name -> { count, owned }
@@ -79,9 +81,18 @@ export class HibiraChatTransport {
     channel.unbind(this.event, collect);
     let latest = null;
     for (const [id, list] of runs) latest = [id, list];
-    // Nothing to resume: no history, no recent run, the run already ended,
-    // or its start is older than the history window.
-    if (result.error || !latest || latest[1].some((p) => p.d) || !latest[1].some((p) => p.s === 0) || abortSignal?.aborted) {
+    // Nothing to resume: no history, no recent run, or its start is older
+    // than the history window.
+    let resume = !result.error && latest != null && latest[1].some((p) => p.s === 0) && !abortSignal?.aborted;
+    // The run already ended. The page may still lack the answer, if it
+    // loaded its messages just before the server saved it. So a run that
+    // ended a moment ago is replayed, but only when it names its message:
+    // useChat then puts the replay in the place of the saved copy, where
+    // one without an id would show as a second answer.
+    if (resume && latest[1].some((p) => p.d)) {
+      resume = this.finishedSeconds > 0 && messageIdOf(latest[1]) != null && (await this.#endedWithin(channel, latest[0], this.finishedSeconds)) && !abortSignal?.aborted;
+    }
+    if (!resume) {
       this.#release(name);
       return null;
     }
@@ -153,6 +164,18 @@ export class HibiraChatTransport {
       channel.bind('pusher:rewind_error', onErr);
       this.pusher.send_event('pusher:rewind', { channel: channel.name, seconds }, channel.name);
     });
+  }
+
+  // Whether the run's end event is among the last `seconds` of history.
+  async #endedWithin(channel, runId, seconds) {
+    let ended = false;
+    const look = (p) => {
+      if (p && typeof p === 'object' && String(p.r) === runId && p.d) ended = true;
+    };
+    channel.bind(this.event, look);
+    const result = await this.#rewind(channel, Math.ceil(seconds));
+    channel.unbind(this.event, look);
+    return ended && !result.error;
   }
 
   // One run's chunks, put back in order, as a ReadableStream.
@@ -228,6 +251,16 @@ export class HibiraChatTransport {
     abortSignal?.addEventListener('abort', onAbort);
     return { stream, apply, cancel: () => end(null) };
   }
+}
+
+// The message id in a run's start chunk, if the server set one
+// (toUIMessageStream({ generateMessageId })) and the chunk is not in slices.
+function messageIdOf(payloads) {
+  for (const p of payloads) {
+    if (!Array.isArray(p.k)) continue;
+    for (const chunk of p.k) if (chunk?.type === 'start') return chunk.messageId ?? null;
+  }
+  return null;
 }
 
 function resolve(v) {

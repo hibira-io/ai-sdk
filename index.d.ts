@@ -29,6 +29,11 @@ export interface HibiraChatTransportOptions {
   fetch?: typeof fetch;
   /** How far back reconnectToStream looks, in seconds; default 600. */
   historySeconds?: number;
+  /**
+   * reconnectToStream also replays a run that ended within this many
+   * seconds, if its start chunk has a messageId; default 15, 0 for never.
+   */
+  finishedSeconds?: number;
   /** Milliseconds to wait for the subscription and history; default 10000. */
   timeout?: number;
 }

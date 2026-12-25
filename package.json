@@ -1,6 +1,6 @@
 {
   "name": "@hibira-io/ai-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Vercel AI SDK transport over Hibira (Pusher-compatible) channels: useChat answers that survive reconnects and reloads, stream to every tab and device, and keep going after the browser leaves",
   "keywords": [
     "ai",
