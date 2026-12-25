@@ -7,7 +7,7 @@ import { publishUIMessageStream } from '../server.js';
 declare const model: Parameters<typeof streamText>[0]['model'];
 
 const pusher = new Pusher('key', { cluster: 'hkg' });
-const transport: ChatTransport<UIMessage> = new HibiraChatTransport({ pusher, api: '/api/chat', body: () => ({ model: 'fast' }) });
+const transport: ChatTransport<UIMessage> = new HibiraChatTransport({ pusher, api: '/api/chat', body: () => ({ model: 'fast' }), finishedSeconds: 15 });
 const name: string = chatChannel('abc');
 
 const server = new PusherServer({ appId: '1', key: 'k', secret: 's', host: 'ws.hibira.io' });

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Pusher from 'pusher-js';
 import PusherServer from 'pusher';
-import { streamText, simulateReadableStream, readUIMessageStream } from 'ai';
+import { AbstractChat, streamText, simulateReadableStream, readUIMessageStream } from 'ai';
 import * as aiTest from 'ai/test';
 import { HibiraChatTransport } from '../../index.js';
 import { publishUIMessageStream } from '../../server.js';
@@ -80,5 +80,102 @@ test('useChat transport on a real server: stream, second device resume', { skip,
   } finally {
     a.disconnect();
     b.disconnect();
+  }
+});
+
+// What useChat keeps: the message list, as the framework bindings do.
+class Chat extends AbstractChat {
+  constructor(init) {
+    const state = {
+      status: 'ready',
+      error: undefined,
+      messages: init.messages ?? [],
+      pushMessage: (m) => void (state.messages = [...state.messages, m]),
+      popMessage: () => void (state.messages = state.messages.slice(0, -1)),
+      replaceMessage: (i, m) => void (state.messages = [...state.messages.slice(0, i), m, ...state.messages.slice(i + 1)]),
+      snapshot: (v) => structuredClone(v),
+    };
+    super({ ...init, state });
+  }
+}
+
+test('a page reloaded as the answer finishes shows it once', { skip, timeout: 30000 }, async () => {
+  const few = words.slice(0, 20);
+  const answer = few.join('');
+  const shape = (chat) => chat.messages.map((m) => `${m.role}:${m.parts.filter((p) => p.type === 'text' && m.role === 'assistant').map((p) => p.text).join('')}`);
+  const storage = new Map();
+  const runs = [];
+  let n = 0;
+  let saved;
+  let release;
+  // The server's trigger(), with the run's end event held until release().
+  const app = (hold) => {
+    const whenSaved = new Promise((r) => (saved = r));
+    const held = hold ? new Promise((r) => (release = r)) : null;
+    const gated = { trigger: async (channel, event, data) => (data.d && (await held), server.trigger(channel, event, data)) };
+    const route = async (_, init) => {
+      const { id, messages, runId } = JSON.parse(init.body);
+      const model = new MockModel({
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            chunkDelayInMs: 10,
+            chunks: [{ type: 'text-start', id: 't' }, ...few.map((delta) => ({ type: 'text-delta', id: 't', delta })), { type: 'text-end', id: 't' }, finish],
+          }),
+        }),
+      });
+      const result = streamText({ model, prompt: 'hi' });
+      runs.push(
+        publishUIMessageStream(gated, {
+          chatId: id,
+          runId,
+          stream: result.toUIMessageStream({
+            originalMessages: messages,
+            generateMessageId: () => `answer-${++n}`,
+            onFinish: async ({ messages }) => {
+              storage.set(id, structuredClone(messages));
+              saved();
+            },
+          }),
+        }),
+      );
+      return new Response('{}', { status: 202 });
+    };
+    return { route, whenSaved };
+  };
+  const sockets = [];
+  const open = (id, messages, route) => {
+    const pusher = client();
+    sockets.push(pusher);
+    return new Chat({ id, messages: structuredClone(messages ?? []), transport: new HibiraChatTransport({ pusher, fetch: route }) });
+  };
+  try {
+    // Saved, but the end event is not out yet.
+    const one = `e2e-a-${Date.now()}`;
+    const a = app(true);
+    const sending = open(one, [], a.route).sendMessage({ text: 'hi' });
+    await a.whenSaved;
+    const reloaded = open(one, storage.get(one));
+    const resuming = reloaded.resumeStream();
+    await new Promise((r) => setTimeout(r, 300));
+    release();
+    await Promise.all([resuming, sending]);
+    assert.deepEqual(shape(reloaded), ['user:', `assistant:${answer}`]);
+
+    // Messages loaded before the save, reconnect after the end event.
+    const two = `e2e-b-${Date.now()}`;
+    const b = app(false);
+    const first = open(two, [], b.route);
+    await first.sendMessage({ text: 'hi' });
+    await Promise.all(runs);
+    const early = open(two, first.messages.filter((m) => m.role === 'user'));
+    await early.resumeStream();
+    assert.deepEqual(shape(early), ['user:', `assistant:${answer}`]);
+
+    // The same reload with the saved answer already loaded.
+    const late = open(two, storage.get(two));
+    await late.resumeStream();
+    assert.deepEqual(shape(late), ['user:', `assistant:${answer}`]);
+  } finally {
+    for (const s of sockets) s.disconnect();
   }
 });

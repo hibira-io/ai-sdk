@@ -1,7 +1,8 @@
 // An in-memory stand-in for a Hibira app: a server-side `pusher` whose
 // trigger() reaches the fake pusher-js clients subscribed to the channel
 // (a macrotask later, as over a socket), with channel history for
-// pusher:rewind. clients.drop() simulates a lost connection.
+// pusher:rewind. clients.drop() simulates a lost connection, and
+// server.gate (an async function) can hold a trigger() back.
 export function createBus({ history = true } = {}) {
   const log = []; // [channel, event, data, time]
   const clients = new Set();
@@ -9,8 +10,10 @@ export function createBus({ history = true } = {}) {
 
   const server = {
     triggers: 0,
+    gate: null,
     async trigger(channel, event, data) {
       server.triggers++;
+      await server.gate?.(channel, event, data);
       if (JSON.stringify(data).length > 4096) throw new Error('message too large');
       log.push([channel, event, data, Date.now()]);
       await tick();
